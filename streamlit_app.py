@@ -5,7 +5,7 @@ import numpy as np
 import io
 from streamlit_cropper import st_cropper
 
-st.set_page_config(page_title="環久國際機構-蓋章小工具V8.3 (多章預覽版)", page_icon="📄", layout="wide")
+st.set_page_config(page_title="環久國際機構-蓋章小工具V8.4 (多章預覽版)", page_icon="📄", layout="wide")
 
 # 將公分轉換為 PyMuPDF 支援的「點 (Points)」(1 公分 ≈ 28.346 點)
 CM_TO_PTS = 28.346
@@ -48,7 +48,24 @@ def process_stamp(img_file, remove_bg, flip_h, flip_v, rotation_angle, opacity):
             
     return img
 
-st.title("📄 環久國際機構-蓋章小工具V8.3")
+def make_fax_pdf(pdf_bytes, dpi=200, threshold=170):
+    """傳真版：每頁把章和文件壓成同一張純黑白圖，傳真軟體就不會漏掉透明的印章圖層。"""
+    src = fitz.open(stream=pdf_bytes, filetype="pdf")
+    out = fitz.open()
+    for page in src:
+        pix = page.get_pixmap(dpi=dpi, alpha=False)
+        rgb = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.stride)
+        rgb = rgb[:, :pix.width * 3].reshape(pix.height, pix.width, 3)
+        # 取 RGB 最暗的一色：紅章、藍章都會變成深色，不會被當成淺灰濾掉
+        darkest = rgb.min(axis=2)
+        bw = Image.fromarray(np.where(darkest < threshold, 0, 255).astype(np.uint8)).convert("1")
+        buf = io.BytesIO()
+        bw.save(buf, format="PNG")
+        new_page = out.new_page(width=page.rect.width, height=page.rect.height)
+        new_page.insert_image(new_page.rect, stream=buf.getvalue())
+    return out.tobytes(deflate=True)
+
+st.title("📄 環久國際機構-蓋章小工具V8.4")
 
 # ==========================================
 # 側邊欄：全域印章設定 (步驟一與步驟二共用)
@@ -59,6 +76,9 @@ stamp_w_cm = st.sidebar.number_input("📐 印章寬度 (公分)", value=3.00, m
 stamp_opacity = st.sidebar.slider("💧 印章不透明度", 0.1, 1.0, 0.75, 0.05, help="對照時建議調低透明度，套印時可調回 1.0")
 auto_bg_remove = st.sidebar.checkbox("✨ 自動濾除印章白底", value=True)
 rotation_angle = st.sidebar.select_slider("🔄 印章旋轉角度", options=[0, 90, 180, 270, 360], value=0)
+fax_mode = st.sidebar.checkbox("📠 這份要傳真（輸出黑白版）", value=False, help="用電腦直接傳真時請勾選，印章才不會不見。要列印或寄 Email 不用勾。")
+# 傳真版的章一律用最深，不受上方不透明度影響
+output_opacity = 1.0 if fax_mode else stamp_opacity
 
 # ==========================================
 # 主畫面：三步驟流程 
@@ -159,7 +179,7 @@ with tab2:
             st.markdown("**📄 最終成品預覽**")
             
             stamp_file.seek(0)
-            final_stamp = process_stamp(stamp_file, auto_bg_remove, False, False, rotation_angle, stamp_opacity)
+            final_stamp = process_stamp(stamp_file, auto_bg_remove, False, False, rotation_angle, output_opacity)
             stamp_bytes_io = io.BytesIO()
             final_stamp.save(stamp_bytes_io, format="PNG")
             
@@ -185,18 +205,19 @@ with tab2:
                 
             output_pdf = io.BytesIO()
             target_doc.save(output_pdf)
+            output_bytes = make_fax_pdf(output_pdf.getvalue()) if fax_mode else output_pdf.getvalue()
             
             st.download_button(
-                label="📥 點我下載已蓋章 PDF",
-                data=output_pdf.getvalue(),
-                file_name=f"套印完成_{target_pdf_file.name}",
+                label="📠 點我下載傳真版 PDF" if fax_mode else "📥 點我下載已蓋章 PDF",
+                data=output_bytes,
+                file_name=f"{'傳真版' if fax_mode else '套印完成'}_{target_pdf_file.name}",
                 mime="application/pdf",
                 type="primary",
                 use_container_width=True
             )
             
             zoom_matrix = fitz.Matrix(2.0, 2.0)
-            final_pix = target_page.get_pixmap(matrix=zoom_matrix)
+            final_pix = fitz.open(stream=output_bytes, filetype="pdf")[page_index].get_pixmap(matrix=zoom_matrix)
             final_img = Image.frombytes("RGB", [final_pix.width, final_pix.height], final_pix.samples)
             
             c4, c5, c6 = st.columns([1, 8, 1])
@@ -294,7 +315,7 @@ with tab3:
                     with st.spinner("正在合成中..."):
                         for data in all_stamps_data:
                             data["file"].seek(0)
-                            processed = process_stamp(data["file"], auto_bg_remove, False, False, data["rot"], stamp_opacity)
+                            processed = process_stamp(data["file"], auto_bg_remove, False, False, data["rot"], output_opacity)
                             img_byte_arr = io.BytesIO()
                             processed.save(img_byte_arr, format='PNG')
 
@@ -308,12 +329,13 @@ with tab3:
 
                         out_multi = io.BytesIO()
                         doc_multi.save(out_multi)
+                        multi_bytes = make_fax_pdf(out_multi.getvalue()) if fax_mode else out_multi.getvalue()
 
                         st.success("✅ 全部印章套印完成！")
                         st.download_button(
-                            label="📥 下載多章合成文件",
-                            data=out_multi.getvalue(),
-                            file_name=f"多章套印_{multi_pdf_file.name}",
+                            label="📠 下載多章傳真版" if fax_mode else "📥 下載多章合成文件",
+                            data=multi_bytes,
+                            file_name=f"{'傳真版' if fax_mode else '多章套印'}_{multi_pdf_file.name}",
                             mime="application/pdf",
                             use_container_width=True
                         )
