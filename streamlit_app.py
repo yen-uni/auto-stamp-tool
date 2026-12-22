@@ -1,18 +1,18 @@
 import streamlit as st
 import fitz  # PyMuPDF
-from PIL import Image
+from PIL import Image, ImageOps
 import numpy as np
 import io
 from streamlit_cropper import st_cropper
 
-st.set_page_config(page_title="環久國際機構-蓋章小工具V8.4 (多章預覽版)", page_icon="📄", layout="wide")
+st.set_page_config(page_title="環久國際機構-蓋章小工具V8.5 (多章預覽版)", page_icon="📄", layout="wide")
 
 # 將公分轉換為 PyMuPDF 支援的「點 (Points)」(1 公分 ≈ 28.346 點)
 CM_TO_PTS = 28.346
 
 def process_stamp(img_file, remove_bg, flip_h, flip_v, rotation_angle, opacity):
     # 讀取圖片並轉為 RGBA
-    img = Image.open(img_file).convert("RGBA")
+    img = ImageOps.exif_transpose(Image.open(img_file)).convert("RGBA")  # 手機拍的章依拍攝方向擺正
     data = np.array(img)
     
     # 1. 自動去背處理
@@ -48,6 +48,24 @@ def process_stamp(img_file, remove_bg, flip_h, flip_v, rotation_angle, opacity):
             
     return img
 
+def place_stamp(page, rect, stream):
+    """照「畫面上看到的方向」蓋章：掃描檔的頁面常帶旋轉標記，直接貼章會跟著躺下、跑位。"""
+    if not page.is_wrapped:
+        page.wrap_contents()
+    rotation = page.rotation
+    # 先把頁面轉正再換算位置，蓋完轉回去，文件本身的方向不變
+    page.set_rotation(0)
+    w, h = page.rect.width, page.rect.height
+    x0, y0, x1, y1 = rect
+    if rotation == 90:
+        rect = fitz.Rect(y0, h - x1, y1, h - x0)
+    elif rotation == 180:
+        rect = fitz.Rect(w - x1, h - y1, w - x0, h - y0)
+    elif rotation == 270:
+        rect = fitz.Rect(w - y1, x0, w - y0, x1)
+    page.insert_image(rect, stream=stream, rotate=rotation)
+    page.set_rotation(rotation)
+
 def make_fax_pdf(pdf_bytes, dpi=200, threshold=170):
     """傳真版：每頁把章和文件壓成同一張純黑白圖，傳真軟體就不會漏掉透明的印章圖層。"""
     src = fitz.open(stream=pdf_bytes, filetype="pdf")
@@ -65,7 +83,7 @@ def make_fax_pdf(pdf_bytes, dpi=200, threshold=170):
         new_page.insert_image(new_page.rect, stream=buf.getvalue())
     return out.tobytes(deflate=True)
 
-st.title("📄 環久國際機構-蓋章小工具V8.4")
+st.title("📄 環久國際機構-蓋章小工具V8.5")
 
 # ==========================================
 # 側邊欄：全域印章設定 (步驟一與步驟二共用)
@@ -135,7 +153,7 @@ with tab1:
             
             stamp_bytes_io = io.BytesIO()
             final_stamp.save(stamp_bytes_io, format="PNG")
-            preview_doc[0].insert_image(rect, stream=stamp_bytes_io.getvalue())
+            place_stamp(preview_doc[0], rect, stream=stamp_bytes_io.getvalue())
             
             zoom_matrix = fitz.Matrix(2.0, 2.0)
             preview_img_pix = preview_doc[0].get_pixmap(matrix=zoom_matrix)
@@ -199,9 +217,9 @@ with tab2:
             
             if apply_mode == "全頁 (所有頁面)":
                 for p in target_doc:
-                    p.insert_image(rect, stream=stamp_bytes_io.getvalue())
+                    place_stamp(p, rect, stream=stamp_bytes_io.getvalue())
             else:
-                target_page.insert_image(rect, stream=stamp_bytes_io.getvalue())
+                place_stamp(target_page, rect, stream=stamp_bytes_io.getvalue())
                 
             output_pdf = io.BytesIO()
             target_doc.save(output_pdf)
@@ -299,7 +317,7 @@ with tab3:
                             
                             stamp_bytes_io = io.BytesIO()
                             preview_stamp.save(stamp_bytes_io, format="PNG")
-                            preview_page_multi.insert_image(rect, stream=stamp_bytes_io.getvalue())
+                            place_stamp(preview_page_multi, rect, stream=stamp_bytes_io.getvalue())
                             
                             zoom_matrix = fitz.Matrix(2.0, 2.0)
                             preview_pix = preview_page_multi.get_pixmap(matrix=zoom_matrix)
@@ -325,7 +343,7 @@ with tab3:
                             sh_pts = sw_pts / (processed.width / processed.height)
 
                             rect = fitz.Rect(cx - sw_pts/2, cy - sh_pts/2, cx + sw_pts/2, cy + sh_pts/2)
-                            page_multi.insert_image(rect, stream=img_byte_arr.getvalue())
+                            place_stamp(page_multi, rect, stream=img_byte_arr.getvalue())
 
                         out_multi = io.BytesIO()
                         doc_multi.save(out_multi)
